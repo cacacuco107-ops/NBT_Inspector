@@ -1775,6 +1775,18 @@ els.btnReload.addEventListener('click', ()=>{
   clearError(); clearWarn();
 });
 
+/* Puente para mcworld.js: abre un NBT ya leído (el level.dat de un .mcworld) en este mismo visor.
+   Comparte los nodos con el mundo, así que las ediciones del árbol se exportan con el .mcworld. */
+window.NBTInspector = {
+  load(root, format, version, fileName){
+    clearError(); clearWarn();
+    state = { format: format, root: root, bedrockVersion: version, fileName: fileName || 'level.dat' };
+    currentTab = 'tree';
+    els.search.value = '';
+    render();
+  }
+};
+
 if(typeof CompressionStream === 'undefined' || typeof DecompressionStream === 'undefined'){
   showWarn('Tu navegador no soporta CompressionStream/DecompressionStream (necesario para leer level.dat de Java, que va comprimido con gzip). Usa una versión reciente de Chrome, Edge, Firefox o Safari.');
 }
