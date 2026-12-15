@@ -313,7 +313,14 @@ async function readWorld(buf,fileName,status){
   const db=new Map();
   for(const [s,e] of map){if(e.type!==1)continue;e.meta=describeKey(e.key);db.set(s,e);}
   if(!db.size)throw new Error("La base de datos está vacía o no se pudo leer.");
-  return{zip,prefix,db,cmp,fileName:fileName||"world.mcworld"};
+  /* level.dat de Bedrock: 4 bytes versión + 4 bytes longitud + NBT little-endian */
+  let level=null;
+  try{
+    const lb=await zipExtract(lv),ldv=new DataView(lb.buffer,lb.byteOffset,lb.byteLength);
+    const ver=ldv.getInt32(0,true),ln=ldv.getInt32(4,true);
+    if(ln>0&&ln<=lb.length-8)level={version:ver,roots:nbtRead(lb.subarray(8,8+ln)),dirty:false};
+  }catch(_){level=null;}
+  return{zip,prefix,db,cmp,level,levelEntry:lv,fileName:fileName||"world.mcworld"};
 }
 
 /* ---------------- LevelDB: escritura ---------------- */
@@ -391,7 +398,20 @@ async function exportWorld(S,status){
   await verifyDb(files,S.db);
   status("Empaquetando .mcworld…");
   const dbp=S.prefix+"db/",items=[];
-  for(const en of S.zip)if(!en.name.startsWith(dbp))items.push(en);
+  const lvDirty=!!(S.level&&S.level.dirty&&S.levelEntry);
+  for(const en of S.zip){
+    if(en.name.startsWith(dbp))continue;
+    if(lvDirty&&en===S.levelEntry)continue;
+    items.push(en);
+  }
+  if(lvDirty){
+    const body=nbtWrite(S.level.roots),hw=new W(body.length+8);
+    hw.i32(S.level.version);hw.i32(body.length);hw.bytes(body);
+    items.push(await zipItem(S.levelEntry.name,hw.out(),false));
+    /* levelname.txt: el juego muestra este nombre en la lista de mundos, así que lo mantenemos igual al de level.dat */
+    const ln=S.level.roots[0].value.find(e=>e.name==="LevelName"),ti=items.findIndex(i=>i.name===S.prefix+"levelname.txt");
+    if(ln&&ti>=0)items[ti]=await zipItem(S.prefix+"levelname.txt",new TextEncoder().encode(ln.value),false);
+  }
   for(const n of Object.keys(files))items.push(await zipItem(dbp+n,files[n],n.endsWith(".ldb")));
   return zipWrite(items);
 }
@@ -470,7 +490,7 @@ function ensureParsed(e){
   return e.p;
 }
 function markDirty(e){if(e.p)e.p.dirty=true;updateMeta();}
-function dirtyCount(){let n=0;for(const e of S.db.values())if(e.p&&e.p.dirty)n++;return n+(S.deleted||0);}
+function dirtyCount(){let n=0;for(const e of S.db.values())if(e.p&&e.p.dirty)n++;return n+(S.deleted||0)+(S.level&&S.level.dirty?1:0);}
 
 /* ---- panel ---- */
 let panel,metaEl,bodyEl,tabBtns={};
@@ -482,7 +502,7 @@ function buildPanel(){
   const closeBtn=h("button",{class:"ghost",onclick:hidePanel,text:"Cerrar mundo"});
   const toolbar=h("div",{class:"toolbar"},metaEl,h("span",{class:"pill bedrock",text:"Bedrock · mundo"}),exportBtn,closeBtn);
   const tabbar=h("div",{class:"tabbar"});
-  [["player","🧍 Jugador"],["inv","🎒 Inventario"],["keys","🗝️ Claves (DB)"]].forEach(([id,t])=>{
+  [["world","🌍 Mundo"],["player","🧍 Jugador"],["inv","🎒 Inventario"],["keys","🗝️ Claves (DB)"],["ltree","🌳 level.dat"]].forEach(([id,t])=>{
     const b=h("button",{class:"tab-btn",type:"button",text:t,onclick:()=>{tab=id;renderBody();}});tabBtns[id]=b;tabbar.append(b);
   });
   bodyEl=h("div",{class:"special-view"});
@@ -501,9 +521,44 @@ function renderBody(){
   for(const k in tabBtns)tabBtns[k].classList.toggle("active",k===tab);
   bodyEl.replaceChildren();
   updateMeta();
-  if(tab==="player")renderPlayer();
+  if(tab==="world")renderWorld();
+  else if(tab==="player")renderPlayer();
   else if(tab==="inv")renderInventory();
+  else if(tab==="ltree")renderLevelTree();
   else renderKeys();
+}
+
+/* ---- mundo (level.dat) ---- */
+function markLevel(){if(S.level)S.level.dirty=true;updateMeta();}
+function noLevel(){bodyEl.append(h("div",{class:"sv-note",text:"No se pudo leer el level.dat de este mundo."}));}
+function renderWorld(){
+  if(!S.level)return noLevel();
+  const root=S.level.roots[0].value;
+  const f=(l,n,o)=>field(l,ch(root,n),markLevel,o);
+  const yn=[[0,"No"],[1,"Sí"]];
+  const b=(l,n)=>f(l,n,{select:yn});
+  const sec=(t,fields)=>h("div",{class:"sv-section"},h("div",{class:"sv-title",text:t}),h("div",{class:"sv-grid"},fields));
+  bodyEl.append(
+    sec("Identidad del mundo",[f("Nombre del mundo","LevelName"),f("Semilla (seed)","RandomSeed"),f("Tiempo total (ticks)","Time"),f("Tick actual","currentTick")]),
+    sec("Modo y dificultad",[
+      f("Modo de juego","GameType",{select:[[0,"Survival"],[1,"Creative"],[2,"Adventure"]]}),
+      f("Dificultad","Difficulty",{select:[[0,"Peaceful"],[1,"Easy"],[2,"Normal"],[3,"Hard"]]}),
+      b("Hardcore","IsHardcore"),b("Trucos (cheats)","cheatsEnabled"),b("Comandos activados","commandsEnabled")]),
+    sec("Punto de reaparición (spawn)",[f("Spawn X","SpawnX"),f("Spawn Y","SpawnY"),f("Spawn Z","SpawnZ"),f("Radio de aparición","spawnradius")]),
+    sec("Reglas del juego",[
+      b("Mantener inventario","keepinventory"),b("Mostrar coordenadas","showcoordinates"),b("Mostrar días jugados","showdaysplayed"),
+      b("Ciclo de día","dodaylightcycle"),b("Ciclo de clima","doweathercycle"),b("Aparición de mobs","domobspawning"),
+      b("Destrucción por mobs","mobgriefing"),b("PvP","pvp"),b("Daño por caída","falldamage"),b("Daño por fuego","firedamage"),
+      b("Daño por ahogo","drowningdamage"),b("Daño por congelación","freezedamage"),b("TNT explota","tntexplodes"),
+      b("Reaparición inmediata","doimmediaterespawn"),b("Regeneración natural","naturalregeneration"),b("Insomnio (phantoms)","doinsomnia"),
+      f("Velocidad de ticks aleatorios","randomtickspeed"),f("% de jugadores durmiendo","playerssleepingpercentage")]),
+    h("div",{class:"sv-note",text:"Todo lo demás del level.dat (experimentos, abilities, etc.) está en la pestaña level.dat. Si cambias el modo de juego aquí, el jugador conserva el suyo propio (pestaña Jugador)."}));
+}
+function renderLevelTree(){
+  if(!S.level)return noLevel();
+  const ctx={dirty:markLevel},tw=h("div",{class:"tree-wrap",style:"font-size:12.5px"});
+  S.level.roots.forEach(r=>tw.append(treeNode(r,ctx,null)));
+  bodyEl.append(tw);
 }
 
 /* ---- jugador ---- */
@@ -787,7 +842,7 @@ async function openWorld(file){
   try{
     const buf=new Uint8Array(await file.arrayBuffer());
     S=await readWorld(buf,file.name,msgWarn);
-    S.deleted=0;S.list=null;selKey=null;curKey="~local_player";tab="player";
+    S.deleted=0;S.list=null;selKey=null;curKey="~local_player";tab="world";
     msgWarn("");buildPanel();panel.style.display="block";renderBody();
     panel.scrollIntoView({behavior:"smooth",block:"start"});
   }catch(e){console.error(e);S=null;msgWarn("");msgErr("No se pudo leer el mundo:\n"+e.message);}
