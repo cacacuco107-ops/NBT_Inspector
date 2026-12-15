@@ -1,5 +1,5 @@
-const CACHE = 'nbt-inspector-v1';
-const ASSETS = ['./', './index.html', './manifest.webmanifest',
+const CACHE = 'nbt-inspector-v2';
+const ASSETS = ['./', './index.html', './mcworld.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
 
 self.addEventListener('install', e => {
