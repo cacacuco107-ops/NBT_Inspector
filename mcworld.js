@@ -314,13 +314,16 @@ async function readWorld(buf,fileName,status){
   for(const [s,e] of map){if(e.type!==1)continue;e.meta=describeKey(e.key);db.set(s,e);}
   if(!db.size)throw new Error("La base de datos está vacía o no se pudo leer.");
   /* level.dat de Bedrock: 4 bytes versión + 4 bytes longitud + NBT little-endian */
-  let level=null;
+  let level=null,levelError=null;
   try{
     const lb=await zipExtract(lv),ldv=new DataView(lb.buffer,lb.byteOffset,lb.byteLength);
+    if(lb.length<9)throw new Error("level.dat vacío o demasiado corto ("+lb.length+" bytes).");
     const ver=ldv.getInt32(0,true),ln=ldv.getInt32(4,true);
-    if(ln>0&&ln<=lb.length-8)level={version:ver,roots:nbtRead(lb.subarray(8,8+ln)),dirty:false};
-  }catch(_){level=null;}
-  return{zip,prefix,db,cmp,level,levelEntry:lv,fileName:fileName||"world.mcworld"};
+    const end=(ln>0&&ln<=lb.length-8)?8+ln:lb.length;
+    const body=lb.slice(8,end);
+    level={version:ver,roots:nbtRead(body),dirty:false,orig:body};
+  }catch(e){level=null;levelError=e&&e.message?e.message:String(e);}
+  return{zip,prefix,db,cmp,level,levelError,levelEntry:lv,fileName:fileName||"world.mcworld"};
 }
 
 /* ---------------- LevelDB: escritura ---------------- */
@@ -398,7 +401,11 @@ async function exportWorld(S,status){
   await verifyDb(files,S.db);
   status("Empaquetando .mcworld…");
   const dbp=S.prefix+"db/",items=[];
-  const lvDirty=!!(S.level&&S.level.dirty&&S.levelEntry);
+  let lvDirty=false;
+  if(S.level&&S.levelEntry){
+    lvDirty=!!S.level.dirty;
+    if(!lvDirty&&S.level.orig){const nb=nbtWrite(S.level.roots),o=S.level.orig;lvDirty=nb.length!==o.length;for(let i=0;!lvDirty&&i<nb.length;i++)if(nb[i]!==o[i])lvDirty=true;}
+  }
   for(const en of S.zip){
     if(en.name.startsWith(dbp))continue;
     if(lvDirty&&en===S.levelEntry)continue;
@@ -499,7 +506,7 @@ function buildPanel(){
   const st=document.createElement("style");st.textContent=css;document.head.appendChild(st);
   metaEl=h("span",{class:"meta"});
   const exportBtn=h("button",{class:"primary",id:"bdbExport",onclick:doExport,text:"Exportar .mcworld"});
-  const closeBtn=h("button",{class:"ghost",onclick:hidePanel,text:"Cerrar mundo"});
+  const closeBtn=h("button",{class:"ghost",onclick:closeWorld,text:"Cerrar mundo"});
   const toolbar=h("div",{class:"toolbar"},metaEl,h("span",{class:"pill bedrock",text:"Bedrock · mundo"}),exportBtn,closeBtn);
   const tabbar=h("div",{class:"tabbar"});
   [["world","🌍 Mundo"],["player","🧍 Jugador"],["inv","🎒 Inventario"],["keys","🗝️ Claves (DB)"],["ltree","🌳 level.dat"]].forEach(([id,t])=>{
@@ -513,6 +520,7 @@ function buildPanel(){
   document.querySelector("main").append(panel);
 }
 function hidePanel(){if(panel)panel.style.display="none";S=null;msgWarn("");}
+function closeWorld(){const lk=S&&S.linked;hidePanel();if(lk){const rb=document.getElementById("btnReload");if(rb)rb.click();}}
 function updateMeta(){
   if(!S||!metaEl)return;
   metaEl.innerHTML="archivo: <b>"+esc(S.fileName)+"</b> · claves: <b>"+S.db.size+"</b> · cambios: <b>"+dirtyCount()+"</b>";
@@ -530,7 +538,7 @@ function renderBody(){
 
 /* ---- mundo (level.dat) ---- */
 function markLevel(){if(S.level)S.level.dirty=true;updateMeta();}
-function noLevel(){bodyEl.append(h("div",{class:"sv-note",text:"No se pudo leer el level.dat de este mundo."}));}
+function noLevel(){bodyEl.append(h("div",{class:"sv-note",text:"No se pudo leer el level.dat de este mundo."+(S.levelError?" Detalle: "+S.levelError:"")}));}
 function renderWorld(){
   if(!S.level)return noLevel();
   const root=S.level.roots[0].value;
@@ -844,7 +852,12 @@ async function openWorld(file){
     S=await readWorld(buf,file.name,msgWarn);
     S.deleted=0;S.list=null;selKey=null;curKey="~local_player";tab="world";
     msgWarn("");buildPanel();panel.style.display="block";renderBody();
-    panel.scrollIntoView({behavior:"smooth",block:"start"});
+    /* el level.dat del mundo también se abre en el visor principal (árbol NBT, Mundo…), compartiendo los mismos datos */
+    let target=panel;
+    if(S.level&&root.NBTInspector&&root.NBTInspector.load){
+      try{root.NBTInspector.load(S.level.roots[0],"bedrock",S.level.version,"level.dat");S.linked=true;target=document.getElementById("editRowLabel")||panel;}catch(err){console.error(err);}
+    }else if(!S.level&&S.levelError){msgWarn("No se pudo leer el level.dat del mundo: "+S.levelError);}
+    target.scrollIntoView({behavior:"smooth",block:"start"});
   }catch(e){console.error(e);S=null;msgWarn("");msgErr("No se pudo leer el mundo:\n"+e.message);}
 }
 const isWorld=f=>/\.(mcworld|zip)$/i.test(f.name);
