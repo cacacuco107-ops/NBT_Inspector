@@ -466,6 +466,14 @@ const css=`
 .bdb-filters input,.bdb-filters select,.bdb-sel{font-family:var(--mono);font-size:12.5px;background:var(--panel-2);border:1px solid var(--line);color:var(--ink);border-radius:5px;padding:8px 10px;}
 .bdb-filters input{flex:1 1 160px;min-width:0;}
 .bdb-warn{margin:0 0 16px;}
+.slot-editor-box{max-height:92vh;overflow:auto;}
+.ench-box{margin-bottom:12px;}
+.ench-box>label{display:block;font-family:var(--mono);font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-faint);margin-bottom:6px;}
+.ench-row{display:flex;gap:6px;align-items:center;margin-bottom:6px;}
+.ench-row select,.ench-row input{font-family:var(--mono);font-size:12.5px;background:var(--panel-2);border:1px solid var(--line);color:var(--ink);border-radius:5px;padding:8px;min-width:0;}
+.ench-row select{flex:1 1 auto;}
+.ench-row input{width:72px;flex:0 0 auto;color:var(--gold);}
+.ench-hint{font-family:var(--mono);font-size:10.5px;color:var(--ink-faint);margin-top:6px;line-height:1.4;}
 `;
 
 const msgErr=t=>{document.getElementById("errBox").innerHTML='<div class="err">'+esc(t)+"</div>";};
@@ -642,7 +650,7 @@ function renderPlayer(){
   g3.append(lf("X",pos,0),lf("Y",pos,1),lf("Z",pos,2),lf("Rotación (yaw)",rot,0),lf("Inclinación (pitch)",rot,1));
   g3.append(field("Dimensión",ch(root,"DimensionId"),chg,{select:[[0,"Overworld"],[1,"Nether"],[2,"End"]]}));
   s3.append(g3);
-  bodyEl.append(s1,s2,s3,h("div",{class:"sv-note",text:"Encantamientos, efectos y demás datos anidados se editan en la pestaña Claves (DB) → ~local_player."}));
+  bodyEl.append(s1,s2,s3,h("div",{class:"sv-note",text:"Los encantamientos se editan en Inventario (toca un ítem). Efectos y demás datos anidados, en la pestaña Claves (DB) → ~local_player."}));
 }
 
 /* ---- inventario ---- */
@@ -679,9 +687,48 @@ function renderInventory(){
     blk("Armadura y mano secundaria",row([["armor",0,"Casco"],["armor",1,"Pechera"],["armor",2,"Pantalones"],["armor",3,"Botas"],["off",0,"Mano sec."]],false)),
     blk("Inventario principal",row(rng(27,9),true)),
     blk("Barra rápida (hotbar)",row(rng(9,0),true)),
-    h("div",{class:"sv-note",style:"margin-top:16px",text:"Toca un espacio para añadir, cambiar o quitar un ítem. Los IDs son los de Bedrock (minecraft:diamond). Al cambiar de ítem se descartan sus datos extra de bloque."}));
+    h("div",{class:"sv-note",style:"margin-top:16px",text:"Toca un espacio para añadir, cambiar o quitar un ítem. Los IDs son los de Bedrock (minecraft:diamond). Dentro de cada espacio también puedes añadir o quitar encantamientos. Al cambiar de ítem se descartan sus datos extra de bloque."}));
 }
 const COMMON=["minecraft:diamond","minecraft:netherite_ingot","minecraft:emerald","minecraft:iron_ingot","minecraft:gold_ingot","minecraft:golden_apple","minecraft:enchanted_golden_apple","minecraft:diamond_sword","minecraft:diamond_pickaxe","minecraft:netherite_sword","minecraft:elytra","minecraft:totem_of_undying","minecraft:ender_pearl","minecraft:cooked_beef","minecraft:torch","minecraft:oak_log","minecraft:stone","minecraft:tnt","minecraft:firework_rocket","minecraft:bow","minecraft:arrow","minecraft:shield"];
+
+/* ---- encantamientos (Bedrock: item.tag.ench = lista de {id:short, lvl:short}) ---- */
+const ENCH={0:"Protección",1:"Protección contra fuego",2:"Caída de pluma",3:"Protección contra explosiones",4:"Protección contra proyectiles",5:"Espinas",6:"Respiración",7:"Agilidad acuática",8:"Afinidad acuática",9:"Filo",10:"Castigo",11:"Perdición de los artrópodos",12:"Empuje",13:"Aspecto ígneo",14:"Botín",15:"Eficiencia",16:"Toque de seda",17:"Irrompibilidad",18:"Fortuna",19:"Poder",20:"Retroceso (arco)",21:"Llama",22:"Infinidad",23:"Suerte del mar",24:"Atracción",25:"Paso helado",26:"Reparación",27:"Maldición de ligamiento",28:"Maldición de desaparición",29:"Empalamiento",30:"Propulsión acuática",31:"Lealtad",32:"Canalización",33:"Multidisparo",34:"Perforación",35:"Carga rápida",36:"Velocidad de las almas",37:"Sigilo veloz"};
+function readEnch(it){
+  const tg=it&&ch(it,"tag"),en=tg&&tg.type===10?ch(tg.value,"ench"):null;
+  if(!en||en.type!==9||en.value.itemType!==10)return [];
+  return en.value.items.map(e=>{const a=Array.isArray(e)?ch(e,"id"):null,b=Array.isArray(e)?ch(e,"lvl"):null;return{id:a?Number(a.value):0,lvl:b?Number(b.value):1};});
+}
+function setEnch(item,ens){
+  let tg=ch(item,"tag");
+  if(!ens.length){
+    if(tg&&tg.type===10){const k=tg.value.findIndex(e=>e.name==="ench");if(k>=0)tg.value.splice(k,1);if(!tg.value.length)item.splice(item.indexOf(tg),1);}
+    return;
+  }
+  if(!tg){tg={type:10,name:"tag",value:[]};item.push(tg);}
+  const items=ens.map(x=>[{type:2,name:"id",value:x.id},{type:2,name:"lvl",value:x.lvl}]);
+  const ex=ch(tg.value,"ench");
+  if(ex)ex.value={itemType:10,items};else tg.value.push({type:9,name:"ench",value:{itemType:10,items}});
+}
+function enchEditor(init){
+  const list=init.map(x=>({id:x.id,lvl:x.lvl})),rows=h("div");
+  const draw=()=>{
+    rows.replaceChildren();
+    list.forEach((en,i)=>{
+      const ids=Object.keys(ENCH).map(Number);if(!ids.includes(en.id))ids.push(en.id);
+      const sel=h("select");
+      ids.forEach(id=>sel.append(h("option",{value:id,text:ENCH[id]||("ID "+id),selected:id===en.id?"selected":null})));
+      sel.addEventListener("change",()=>{en.id=parseInt(sel.value,10);});
+      const lv=h("input",{type:"number",min:"1",max:"32767",value:en.lvl});
+      lv.addEventListener("input",()=>{en.lvl=clamp(parseInt(lv.value,10)||1,1,32767);});
+      rows.append(h("div",{class:"ench-row"},sel,lv,h("button",{class:"small danger",type:"button",text:"✕",onclick:()=>{list.splice(i,1);draw();}})));
+    });
+  };
+  draw();
+  const el=h("div",{class:"ench-box"},h("label",{text:"Encantamientos"}),rows,
+    h("button",{class:"small",type:"button",text:"+ encantamiento",onclick:()=>{list.push({id:9,lvl:1});draw();}}),
+    h("div",{class:"ench-hint",text:"Sirve en cualquier ítem (hasta en un palo). Niveles más altos que el normal (ej. Filo 255) funcionan en el juego."}));
+  return{el,get:()=>list.map(x=>({id:x.id,lvl:x.lvl}))};
+}
 function openSlot(ent,root,kind,idx){
   const it=itemAt(root,kind,idx),nm=it&&ch(it,"Name"),cn=it&&ch(it,"Count"),dm=it&&ch(it,"Damage");
   const has=!!(it&&nm&&nm.value&&(!cn||cn.value>0));
@@ -690,19 +737,20 @@ function openSlot(ent,root,kind,idx){
   const ctI=h("input",{type:"number",min:"1",max:"64",value:has&&cn?cn.value:1});
   const dmI=h("input",{type:"number",min:"0",value:dm?dm.value:0});
   const close=()=>ov.remove();
+  const ed=enchEditor(has?readEnch(it):[]);
   const save=h("button",{class:"primary",text:"Guardar",onclick:()=>{
     const name=idI.value.trim(),count=clamp(parseInt(ctI.value,10)||1,1,64),dmg=clamp(parseInt(dmI.value,10)||0,0,32767);
-    apply(name,name?count:0,dmg);close();renderBody();
+    apply(name,name?count:0,dmg,name?ed.get():[]);close();renderBody();
   }});
   const acts=h("div",{class:"slot-editor-actions"},save,h("button",{text:"Cancelar",onclick:close}));
-  if(has)acts.append(h("button",{class:"danger",text:"Quitar",onclick:()=>{apply("",0,0);close();renderBody();}}));
+  if(has)acts.append(h("button",{class:"danger",text:"Quitar",onclick:()=>{apply("",0,0,[]);close();renderBody();}}));
   const ov=h("div",{class:"slot-editor",onclick:e=>{if(e.target===ov)close();}},
     h("div",{class:"slot-editor-box"},h("h4",{text:kind==="inv"?"Espacio #"+idx:kind==="armor"?"Armadura "+(idx+1):"Mano secundaria"}),dl,
       h("div",{class:"sv-field"},h("label",{text:"ID del ítem"}),idI),
       h("div",{class:"sv-field"},h("label",{text:"Cantidad (1–64)"}),ctI),
-      h("div",{class:"sv-field"},h("label",{text:"Daño / durabilidad usada"}),dmI),acts));
+      h("div",{class:"sv-field"},h("label",{text:"Daño / durabilidad usada"}),dmI),ed.el,acts));
   document.body.append(ov);
-  function apply(name,count,dmg){
+  function apply(name,count,dmg,ens){
     let list=ch(root,LISTN[kind]);
     if(!list){list={type:9,name:LISTN[kind],value:{itemType:10,items:[]}};root.push(list);}
     if(!list.value.items.length)list.value.itemType=10;
@@ -715,6 +763,7 @@ function openSlot(ent,root,kind,idx){
     const old=ch(item,"Name");
     if(old&&old.value!==name){const bi=item.findIndex(e=>e.name==="Block");if(bi>=0)item.splice(bi,1);}
     setEntry(item,"Name",8,name);setEntry(item,"Count",1,count);setEntry(item,"Damage",2,dmg);
+    setEnch(item,ens||[]);
     markDirty(ent);
   }
 }
