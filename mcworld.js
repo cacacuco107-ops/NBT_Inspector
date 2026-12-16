@@ -471,7 +471,7 @@ const css=`
 .ench-box>label{display:block;font-family:var(--mono);font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-faint);margin-bottom:6px;}
 .ench-row{display:flex;gap:6px;align-items:center;margin-bottom:6px;}
 .ench-row select,.ench-row input{font-family:var(--mono);font-size:12.5px;background:var(--panel-2);border:1px solid var(--line);color:var(--ink);border-radius:5px;padding:8px;min-width:0;}
-.ench-row select{flex:1 1 auto;}
+.ench-row select,.ench-row input[type=text]{flex:1 1 auto;width:auto;color:var(--ink);}
 .ench-row input{width:72px;flex:0 0 auto;color:var(--gold);}
 .ench-hint{font-family:var(--mono);font-size:10.5px;color:var(--ink-faint);margin-top:6px;line-height:1.4;}
 `;
@@ -692,7 +692,7 @@ function renderInventory(){
 const COMMON=["minecraft:diamond","minecraft:netherite_ingot","minecraft:emerald","minecraft:iron_ingot","minecraft:gold_ingot","minecraft:golden_apple","minecraft:enchanted_golden_apple","minecraft:diamond_sword","minecraft:diamond_pickaxe","minecraft:netherite_sword","minecraft:elytra","minecraft:totem_of_undying","minecraft:ender_pearl","minecraft:cooked_beef","minecraft:torch","minecraft:oak_log","minecraft:stone","minecraft:tnt","minecraft:firework_rocket","minecraft:bow","minecraft:arrow","minecraft:shield"];
 
 /* ---- encantamientos (Bedrock: item.tag.ench = lista de {id:short, lvl:short}) ---- */
-const ENCH={0:"Protección",1:"Protección contra fuego",2:"Caída de pluma",3:"Protección contra explosiones",4:"Protección contra proyectiles",5:"Espinas",6:"Respiración",7:"Agilidad acuática",8:"Afinidad acuática",9:"Filo",10:"Castigo",11:"Perdición de los artrópodos",12:"Empuje",13:"Aspecto ígneo",14:"Botín",15:"Eficiencia",16:"Toque de seda",17:"Irrompibilidad",18:"Fortuna",19:"Poder",20:"Retroceso (arco)",21:"Llama",22:"Infinidad",23:"Suerte del mar",24:"Atracción",25:"Paso helado",26:"Reparación",27:"Maldición de ligamiento",28:"Maldición de desaparición",29:"Empalamiento",30:"Propulsión acuática",31:"Lealtad",32:"Canalización",33:"Multidisparo",34:"Perforación",35:"Carga rápida",36:"Velocidad de las almas",37:"Sigilo veloz"};
+const ENCH={0:"Protección",1:"Protección contra fuego",2:"Caída de pluma",3:"Protección contra explosiones",4:"Protección contra proyectiles",5:"Espinas",6:"Respiración",7:"Agilidad acuática",8:"Afinidad acuática",9:"Filo",10:"Castigo",11:"Perdición de los artrópodos",12:"Empuje",13:"Aspecto ígneo",14:"Botín",15:"Eficiencia",16:"Toque de seda",17:"Irrompibilidad",18:"Fortuna",19:"Poder",20:"Retroceso (arco)",21:"Llama",22:"Infinidad",23:"Suerte del mar",24:"Atracción",25:"Paso helado",26:"Reparación",27:"Maldición de ligamiento",28:"Maldición de desaparición",29:"Empalamiento",30:"Propulsión acuática",31:"Lealtad",32:"Canalización",33:"Multidisparo",34:"Perforación",35:"Carga rápida",36:"Velocidad de las almas",37:"Sigilo veloz",38:"Ráfaga de viento",39:"Densidad",40:"Brecha",41:"Lanzada"};
 function readEnch(it){
   const tg=it&&ch(it,"tag"),en=tg&&tg.type===10?ch(tg.value,"ench"):null;
   if(!en||en.type!==9||en.value.itemType!==10)return [];
@@ -709,24 +709,54 @@ function setEnch(item,ens){
   const ex=ch(tg.value,"ench");
   if(ex)ex.value={itemType:10,items};else tg.value.push({type:9,name:"ench",value:{itemType:10,items}});
 }
+const ENCH_KEY="protection fire_protection feather_falling blast_protection projectile_protection thorns respiration depth_strider aqua_affinity sharpness smite bane_of_arthropods knockback fire_aspect looting efficiency silk_touch unbreaking fortune power punch flame infinity luck_of_the_sea lure frost_walker mending binding vanishing impaling riptide loyalty channeling multishot piercing quick_charge soul_speed swift_sneak wind_burst density breach lunge".split(" ");
+const normN=t=>String(t).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/^minecraft:/,"").replace(/[^a-z0-9]+/g,"_").replace(/^_+|_+$/g,"");
+function resolveEnch(txt){
+  const n=normN(txt);if(!n)return null;
+  if(/^\d+$/.test(n))return clamp(parseInt(n,10),0,32767);
+  const alias={curse_of_binding:27,curse_of_vanishing:28,binding_curse:27,vanishing_curse:28,bow_infinity:22};
+  if(n in alias)return alias[n];
+  let i=ENCH_KEY.indexOf(n);if(i>=0)return i;
+  for(const k in ENCH)if(normN(ENCH[k])===n)return +k;
+  return null;
+}
+const enchLabel=id=>ENCH[id]||("ID "+id);
 function enchEditor(init){
-  const list=init.map(x=>({id:x.id,lvl:x.lvl})),rows=h("div");
+  const list=init.map(x=>({id:x.id,lvl:x.lvl,typing:false})),rows=h("div");
+  const msg=h("div",{class:"ench-hint"});
   const draw=()=>{
     rows.replaceChildren();
     list.forEach((en,i)=>{
-      const ids=Object.keys(ENCH).map(Number);if(!ids.includes(en.id))ids.push(en.id);
-      const sel=h("select");
-      ids.forEach(id=>sel.append(h("option",{value:id,text:ENCH[id]||("ID "+id),selected:id===en.id?"selected":null})));
-      sel.addEventListener("change",()=>{en.id=parseInt(sel.value,10);});
+      let nm;
+      if(en.typing){
+        nm=h("input",{type:"text",value:"",placeholder:"nombre o ID (ej. sharpness, 38)",autocomplete:"off"});
+        const done=()=>{
+          const t=nm.value.trim();if(!t){en.typing=false;draw();return;}
+          const id=resolveEnch(t);
+          if(id===null){msg.textContent="No conozco «"+t+"». Escribe el nombre en español o inglés (ej. sharpness) o su número de ID.";msg.style.color="var(--redstone)";return;}
+          msg.textContent="";en.id=id;en.typing=false;draw();
+        };
+        nm.addEventListener("change",done);
+        setTimeout(()=>nm.focus(),0);
+      }else{
+        nm=h("select");
+        const ids=Object.keys(ENCH).map(Number);if(!ids.includes(en.id))ids.push(en.id);
+        ids.forEach(id=>nm.append(h("option",{value:id,text:enchLabel(id),selected:id===en.id?"selected":null})));
+        nm.append(h("option",{value:"type",text:"✎ Escribir nombre o ID…"}));
+        nm.addEventListener("change",()=>{
+          if(nm.value==="type"){en.typing=true;draw();return;}
+          msg.textContent="";en.id=parseInt(nm.value,10);
+        });
+      }
       const lv=h("input",{type:"number",min:"1",max:"32767",value:en.lvl});
       lv.addEventListener("input",()=>{en.lvl=clamp(parseInt(lv.value,10)||1,1,32767);});
-      rows.append(h("div",{class:"ench-row"},sel,lv,h("button",{class:"small danger",type:"button",text:"✕",onclick:()=>{list.splice(i,1);draw();}})));
+      rows.append(h("div",{class:"ench-row"},nm,lv,h("button",{class:"small danger",type:"button",text:"✕",onclick:()=>{list.splice(i,1);draw();}})));
     });
   };
   draw();
   const el=h("div",{class:"ench-box"},h("label",{text:"Encantamientos"}),rows,
-    h("button",{class:"small",type:"button",text:"+ encantamiento",onclick:()=>{list.push({id:9,lvl:1});draw();}}),
-    h("div",{class:"ench-hint",text:"Sirve en cualquier ítem (hasta en un palo). Niveles más altos que el normal (ej. Filo 255) funcionan en el juego."}));
+    h("button",{class:"small",type:"button",text:"+ encantamiento",onclick:()=>{list.push({id:9,lvl:1,typing:false});draw();}}),msg,
+    h("div",{class:"ench-hint",text:"Elige de la lista. ¿Falta alguno? Usa «✎ Escribir nombre o ID…» (acepta español, inglés o el número). Sirve en cualquier ítem; niveles altos (ej. 255) funcionan en el juego."}));
   return{el,get:()=>list.map(x=>({id:x.id,lvl:x.lvl}))};
 }
 function openSlot(ent,root,kind,idx){
