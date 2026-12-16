@@ -531,6 +531,17 @@
   .slot-editor-actions{display:flex; gap:8px; margin-top:16px;}
   .slot-editor-actions button{flex:1;}
 
+
+  /* encantamientos en el editor de espacios */
+  .slot-editor-box{max-height:92vh; overflow:auto;}
+  .ench-box{margin-bottom:12px;}
+  .ench-box>label{display:block; font-family:var(--mono); font-size:10px; letter-spacing:.06em; text-transform:uppercase; color:var(--ink-faint); margin-bottom:6px;}
+  .ench-row{display:flex; gap:6px; align-items:center; margin-bottom:6px;}
+  .ench-row select,.ench-row input{font-family:var(--mono); font-size:12.5px; background:var(--panel-2); border:1px solid var(--line); color:var(--ink); border-radius:5px; padding:8px; min-width:0;}
+  .ench-row select,.ench-row input[type=text]{flex:1 1 auto; width:auto;}
+  .ench-row input[type=number]{width:72px; flex:0 0 auto; color:var(--gold);}
+  .ench-hint{font-family:var(--mono); font-size:10.5px; color:var(--ink-faint); margin-top:6px; line-height:1.4;}
+
   /* ---------- toast de guardado ---------- */
   .save-toast{
     position:fixed; left:50%; bottom:26px; z-index:80;
@@ -1625,7 +1636,7 @@ function renderInventoryView(){
     if(idx !== undefined){
       const item = invNode.value.items[idx];
       const idEntry = findChild(item,'id');
-      const countEntry = findChild(item,'Count');
+      const countEntry = findChild(item,'Count') || findChild(item,'count');
       cell.className = 'slot filled';
       const idText = document.createElement('div'); idText.className='slot-id';
       idText.textContent = (idEntry ? idEntry.value : '?').replace('minecraft:','');
@@ -1671,14 +1682,184 @@ function renderInventoryView(){
 
   const note = document.createElement('div'); note.className='sv-note';
   note.style.marginTop='16px';
-  note.textContent = 'Toca un espacio vacío para añadir un ítem, o uno ocupado para editarlo o quitarlo. Encantamientos y otros datos extra de un ítem se editan desde la pestaña "Árbol NBT".';
+  note.textContent = 'Toca un espacio vacío para añadir un ítem, o uno ocupado para editarlo o quitarlo. Dentro de cada espacio también puedes poner nombre y encantamientos. Otros datos extra de un ítem se editan desde la pestaña "Árbol NBT".';
   els.inventoryView.appendChild(note);
 }
 
+/* ---------- encantamientos y nombre (Java) ----------
+   Formato según DataVersion del mundo:
+   - legacy (< 1.20.5): tag.Enchantments [{id,lvl}], tag.display.Name (JSON), Count (byte)
+   - comp   (1.20.5–1.21.4): components."minecraft:enchantments".levels {id:int}, custom_name (JSON), count (int)
+   - flat   (>= 1.21.5): components."minecraft:enchantments" {id:int}, custom_name (texto NBT), count (int) */
+function javaFmt(){
+  const e = findChild(getBaseNode(),'DataVersion');
+  const dv = e ? Number(e.value) : 0;
+  return dv >= 4325 ? 'flat' : dv >= 3837 ? 'comp' : 'legacy';
+}
+const JENCH = {
+  protection:'Protección', fire_protection:'Protección contra fuego', feather_falling:'Caída de pluma', blast_protection:'Protección contra explosiones',
+  projectile_protection:'Protección contra proyectiles', thorns:'Espinas', respiration:'Respiración', depth_strider:'Agilidad acuática',
+  aqua_affinity:'Afinidad acuática', sharpness:'Filo', smite:'Castigo', bane_of_arthropods:'Perdición de los artrópodos', knockback:'Empuje',
+  fire_aspect:'Aspecto ígneo', looting:'Botín', sweeping_edge:'Filo de barrido', efficiency:'Eficiencia', silk_touch:'Toque de seda',
+  unbreaking:'Irrompibilidad', fortune:'Fortuna', power:'Poder', punch:'Retroceso (arco)', flame:'Llama', infinity:'Infinidad',
+  luck_of_the_sea:'Suerte del mar', lure:'Atracción', frost_walker:'Paso helado', mending:'Reparación', binding_curse:'Maldición de ligamiento',
+  vanishing_curse:'Maldición de desaparición', impaling:'Empalamiento', riptide:'Propulsión acuática', loyalty:'Lealtad', channeling:'Canalización',
+  multishot:'Multidisparo', piercing:'Perforación', quick_charge:'Carga rápida', soul_speed:'Velocidad de las almas', swift_sneak:'Sigilo veloz',
+  wind_burst:'Ráfaga de viento', density:'Densidad', breach:'Brecha', lunge:'Lanzada'
+};
+function jNorm(t){ return String(t).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/^minecraft:/,'').replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,''); }
+function jResolveEnch(txt){
+  const n = jNorm(txt); if(!n) return null;
+  const alias = {curse_of_binding:'binding_curse', curse_of_vanishing:'vanishing_curse', binding:'binding_curse', vanishing:'vanishing_curse', sweeping:'sweeping_edge'};
+  if(alias[n]) return 'minecraft:'+alias[n];
+  if(JENCH[n]) return 'minecraft:'+n;
+  for(const k in JENCH) if(jNorm(JENCH[k])===n) return 'minecraft:'+k;
+  const raw = String(txt).trim().toLowerCase();
+  if(/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(raw)) return raw;   // id completo de otro espacio de nombres (mods)
+  return null;
+}
+function jLabel(key){ const k = String(key).replace(/^minecraft:/,''); return JENCH[k] || key; }
+function jSub(entries, name, create){
+  let e = entries.find(x=>x.name===name);
+  if(!e && create){ e = {type:TAG.COMPOUND, name, value:[]}; entries.push(e); }
+  return e && e.type===TAG.COMPOUND ? e : null;
+}
+function jDropEmpty(entries, name){
+  const i = entries.findIndex(x=>x.name===name && x.type===TAG.COMPOUND && x.value.length===0);
+  if(i>=0) entries.splice(i,1);
+}
+function jReadEnch(item, fmt){
+  const out = [];
+  if(fmt==='legacy'){
+    const tg = jSub(item,'tag'); if(!tg) return out;
+    const l = tg.value.find(x=>x.name==='Enchantments');
+    if(!l || l.type!==TAG.LIST || l.value.itemType!==TAG.COMPOUND) return out;
+    l.value.items.forEach(e=>{
+      const a = e.find(x=>x.name==='id'), b = e.find(x=>x.name==='lvl');
+      out.push({key: a ? String(a.value) : '', lvl: b ? Number(b.value) : 1});
+    });
+    return out;
+  }
+  const cp = jSub(item,'components'); if(!cp) return out;
+  const en = cp.value.find(x=>x.name==='minecraft:enchantments');
+  if(!en || en.type!==TAG.COMPOUND) return out;
+  let box = en.value;
+  if(fmt==='comp'){ const lv = en.value.find(x=>x.name==='levels'); box = lv && lv.type===TAG.COMPOUND ? lv.value : []; }
+  box.forEach(x=>{ if(x.type!==TAG.COMPOUND && x.type!==TAG.LIST) out.push({key:x.name, lvl:Number(x.value)}); });
+  return out;
+}
+function jWriteEnch(item, fmt, ens){
+  const seen = new Map();
+  ens.forEach(e=>{ const k = String(e.key).includes(':') ? String(e.key) : 'minecraft:'+e.key; seen.set(k, e.lvl); });
+  ens = [...seen].map(([key,lvl])=>({key,lvl}));
+  if(fmt==='legacy'){
+    const tg = jSub(item,'tag',ens.length>0); if(!tg) return;
+    const i = tg.value.findIndex(x=>x.name==='Enchantments'); if(i>=0) tg.value.splice(i,1);
+    if(ens.length) tg.value.push({type:TAG.LIST, name:'Enchantments', value:{itemType:TAG.COMPOUND,
+      items: ens.map(e=>[{type:TAG.STRING,name:'id',value:e.key},{type:TAG.SHORT,name:'lvl',value:clampInt(e.lvl,1,32767)}])}});
+    jDropEmpty(item,'tag'); return;
+  }
+  const cp = jSub(item,'components',ens.length>0); if(!cp) return;
+  const i = cp.value.findIndex(x=>x.name==='minecraft:enchantments');
+  const old = i>=0 ? cp.value[i] : null;
+  if(!ens.length){ if(i>=0) cp.value.splice(i,1); jDropEmpty(item,'components'); return; }
+  const entries = ens.map(e=>({type:TAG.INT, name:e.key, value:clampInt(e.lvl,1,255)}));
+  let node;
+  if(fmt==='comp'){
+    const keep = old && old.type===TAG.COMPOUND ? old.value.filter(x=>x.name!=='levels') : [];
+    node = {type:TAG.COMPOUND, name:'minecraft:enchantments', value:[{type:TAG.COMPOUND,name:'levels',value:entries}, ...keep]};
+  } else node = {type:TAG.COMPOUND, name:'minecraft:enchantments', value:entries};
+  if(i>=0) cp.value[i] = node; else cp.value.push(node);
+}
+function jReadName(item, fmt){
+  const parse = s=>{ try{ const o = JSON.parse(s); if(typeof o==='string') return o; if(o && typeof o.text==='string') return o.text; }catch(e){} return String(s); };
+  if(fmt==='legacy'){
+    const tg = jSub(item,'tag'), d = tg && jSub(tg.value,'display');
+    const n = d && d.value.find(x=>x.name==='Name');
+    return n && n.type===TAG.STRING ? parse(n.value) : '';
+  }
+  const cp = jSub(item,'components'), n = cp && cp.value.find(x=>x.name==='minecraft:custom_name');
+  if(!n) return '';
+  if(n.type===TAG.STRING) return fmt==='flat' ? String(n.value) : parse(n.value);
+  if(n.type===TAG.COMPOUND){ const t = n.value.find(x=>x.name==='text'); return t ? String(t.value) : ''; }
+  return '';
+}
+function jWriteName(item, fmt, name){
+  name = String(name||'').trim();
+  if(fmt==='legacy'){
+    const tg = jSub(item,'tag',!!name); if(!tg) return;
+    const d = jSub(tg.value,'display',!!name);
+    if(d){
+      const i = d.value.findIndex(x=>x.name==='Name'); if(i>=0) d.value.splice(i,1);
+      if(name) d.value.push({type:TAG.STRING, name:'Name', value:JSON.stringify({text:name, italic:false})});
+      jDropEmpty(tg.value,'display');
+    }
+    jDropEmpty(item,'tag'); return;
+  }
+  const cp = jSub(item,'components',!!name); if(!cp) return;
+  const i = cp.value.findIndex(x=>x.name==='minecraft:custom_name'); if(i>=0) cp.value.splice(i,1);
+  if(name){
+    cp.value.push(fmt==='flat'
+      ? {type:TAG.COMPOUND, name:'minecraft:custom_name', value:[{type:TAG.STRING,name:'text',value:name},{type:TAG.BYTE,name:'italic',value:0}]}
+      : {type:TAG.STRING, name:'minecraft:custom_name', value:JSON.stringify({text:name, italic:false})});
+  }
+  jDropEmpty(item,'components');
+}
+
+function jEnchEditor(init, fmt){
+  const list = init.map(x=>({key:x.key, lvl:x.lvl, typing:false}));
+  const maxLvl = fmt==='legacy' ? 32767 : 255;
+  const rows = document.createElement('div');
+  const msg = document.createElement('div'); msg.className='ench-hint';
+  const box = document.createElement('div'); box.className='ench-box';
+  function mk(tag, props){ const e = document.createElement(tag); Object.assign(e, props||{}); return e; }
+  function draw(){
+    rows.innerHTML = '';
+    list.forEach((en,i)=>{
+      const row = mk('div',{className:'ench-row'});
+      let nm;
+      if(en.typing){
+        nm = mk('input',{type:'text',placeholder:'nombre (ej. sharpness o mod:encanto)',autocomplete:'off'});
+        nm.addEventListener('change', ()=>{
+          const t = nm.value.trim(); if(!t){ en.typing=false; draw(); return; }
+          const k = jResolveEnch(t);
+          if(!k){ msg.textContent = 'No reconozco «'+t+'». Usa el nombre en español o inglés (ej. sharpness).'; msg.style.color='var(--redstone)'; return; }
+          msg.textContent=''; en.key=k; en.typing=false; draw();
+        });
+        setTimeout(()=>nm.focus(),0);
+      } else {
+        nm = mk('select');
+        const keys = Object.keys(JENCH).map(k=>'minecraft:'+k);
+        if(!keys.includes(en.key)) keys.push(en.key);
+        keys.forEach(k=>{ const o = mk('option',{value:k,textContent:jLabel(k)}); if(k===en.key) o.selected=true; nm.appendChild(o); });
+        nm.appendChild(mk('option',{value:'__type',textContent:'✎ Escribir nombre…'}));
+        nm.addEventListener('change', ()=>{
+          if(nm.value==='__type'){ en.typing=true; draw(); return; }
+          msg.textContent=''; en.key = nm.value;
+        });
+      }
+      const lv = mk('input',{type:'number',min:'1',max:String(maxLvl),value:en.lvl});
+      lv.addEventListener('input', ()=>{ en.lvl = clampInt(parseInt(lv.value,10)||1, 1, maxLvl); });
+      const del = mk('button',{type:'button',className:'small danger',textContent:'✕'});
+      del.addEventListener('click', ()=>{ list.splice(i,1); draw(); });
+      row.appendChild(nm); row.appendChild(lv); row.appendChild(del);
+      rows.appendChild(row);
+    });
+  }
+  draw();
+  const lab = mk('label',{textContent:'Encantamientos'});
+  const add = mk('button',{type:'button',className:'small',textContent:'+ encantamiento'});
+  add.addEventListener('click', ()=>{ list.push({key:'minecraft:sharpness',lvl:1,typing:false}); draw(); });
+  const hint = mk('div',{className:'ench-hint',textContent:'Elige de la lista o usa «✎ Escribir nombre…». Sirve en cualquier ítem. Nivel máximo en este mundo: '+maxLvl+'.'});
+  box.appendChild(lab); box.appendChild(rows); box.appendChild(add); box.appendChild(msg); box.appendChild(hint);
+  return {el:box, get:()=>list.map(x=>({key:x.key, lvl:x.lvl}))};
+}
+
 function openSlotEditor(slotNum, idx, invNode){
+  const fmt = javaFmt();
   const existing = idx!==null ? invNode.value.items[idx] : null;
   const idEntry = existing ? findChild(existing,'id') : null;
-  const countEntry = existing ? findChild(existing,'Count') : null;
+  const countEntry = existing ? (findChild(existing,'Count') || findChild(existing,'count')) : null;
 
   const overlay = document.createElement('div');
   overlay.className = 'slot-editor';
@@ -1697,8 +1878,19 @@ function openSlotEditor(slotNum, idx, invNode){
   countInput.value = countEntry ? countEntry.value : 1;
   countField.appendChild(countInput);
 
+  const nameField = document.createElement('div'); nameField.className='sv-field';
+  nameField.innerHTML = '<label>Nombre personalizado</label>';
+  const nameInput = document.createElement('input'); nameInput.type='text'; nameInput.autocomplete='off';
+  nameInput.placeholder = '(vacío = nombre normal)';
+  nameInput.value = existing ? jReadName(existing, fmt) : '';
+  nameField.appendChild(nameInput);
+
+  const ed = jEnchEditor(existing ? jReadEnch(existing, fmt) : [], fmt);
+
   box.appendChild(idField);
   box.appendChild(countField);
+  box.appendChild(nameField);
+  box.appendChild(ed.el);
 
   const actions = document.createElement('div'); actions.className='slot-editor-actions';
   const saveBtn = document.createElement('button'); saveBtn.className='primary'; saveBtn.textContent='Guardar';
@@ -1722,17 +1914,21 @@ function openSlotEditor(slotNum, idx, invNode){
   saveBtn.addEventListener('click', ()=>{
     const idVal = idInput.value.trim() || 'minecraft:stone';
     const countVal = Math.max(1, Math.min(64, parseInt(countInput.value,10)||1));
-    if(existing){
-      if(idEntry) idEntry.value = idVal; else existing.push({type:TAG.STRING,name:'id',value:idVal});
-      if(countEntry) countEntry.value = countVal; else existing.push({type:TAG.BYTE,name:'Count',value:countVal});
+    const countNew = fmt==='legacy' ? {type:TAG.BYTE,name:'Count',value:countVal} : {type:TAG.INT,name:'count',value:countVal};
+    let item = existing;
+    if(item){
+      if(idEntry) idEntry.value = idVal; else item.push({type:TAG.STRING,name:'id',value:idVal});
+      if(countEntry) countEntry.value = countVal; else item.push(countNew);
     } else {
-      const newItem = [
+      item = [
         {type:TAG.STRING, name:'id', value:idVal},
         {type:TAG.BYTE, name:'Slot', value:slotNum},
-        {type:TAG.BYTE, name:'Count', value:countVal}
+        countNew
       ];
-      invNode.value.items.push(newItem);
+      invNode.value.items.push(item);
     }
+    jWriteEnch(item, fmt, ed.get());
+    jWriteName(item, fmt, nameInput.value);
     document.body.removeChild(overlay);
     renderInventoryView();
   });

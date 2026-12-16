@@ -275,7 +275,7 @@ function describeKey(k){
     let dim=0,ti=8;if(L>=13){dim=dv.getInt32(8,true);ti=12;}
     const tag=k[ti],sub=(L===10||L===14)?(k[ti+1]<<24>>24):null;
     const dn=dim===0?"Overworld":dim===1?"Nether":dim===2?"End":"Dim "+dim;
-    return{kind:"chunk",label:dn+" ("+x+", "+z+") · "+(CHUNK_TAGS[tag]||("tag "+tag))+(sub!==null?" y="+sub:""),nbt:tag===49||tag===50};
+    return{kind:"chunk",label:dn+" ("+x+", "+z+") · "+(CHUNK_TAGS[tag]||("tag "+tag))+(sub!==null?" y="+sub:""),nbt:tag===49||tag===50,tag,dim};
   }
   return{kind:"bin",label:"bin "+hexs(k,24),nbt:true};
 }
@@ -423,7 +423,65 @@ async function exportWorld(S,status){
   return zipWrite(items);
 }
 
-const core={TAG,TNAME,nbtRead,nbtWrite,zipRead,zipExtract,zipWrite,zipItem,readWorld,exportWorld,buildDb,verifyDb,readTable,readLog,snappyDecompress,describeKey,crc32,crc32cMasked,logRecord,W};
+/* ---------------- helpers puros (también disponibles en Node para pruebas) ---------------- */
+const ch=(arr,name)=>arr.find(e=>e.name===name)||null;
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+const dimName=d=>d===0?"Overworld":d===1?"Nether":d===2?"End":"Dim "+d;
+function ensureParsed(e){
+  if(e.p!==undefined)return e.p;
+  e.p=null;
+  if(e.meta.nbt){try{e.p={roots:nbtRead(e.value),dirty:false};}catch(_){e.p=null;}}
+  return e.p;
+}
+/* nombre y lore del ítem (Bedrock: tag.display.Name / tag.display.Lore) */
+function readDisplay(it){
+  const tg=it&&ch(it,"tag"),d=tg&&tg.type===10?ch(tg.value,"display"):null;
+  if(!d||d.type!==10)return{name:"",lore:[]};
+  const n=ch(d.value,"Name"),l=ch(d.value,"Lore");
+  return{name:n&&n.type===8?n.value:"",lore:l&&l.type===9&&l.value.itemType===8?l.value.items.slice():[]};
+}
+function setDisplay(item,disp){
+  const name=String(disp.name||"").trim(),lore=(disp.lore||[]).slice();
+  while(lore.length&&!String(lore[lore.length-1]).trim())lore.pop();
+  const want=!!(name||lore.length);
+  let tg=ch(item,"tag");
+  if(tg&&tg.type!==10)return;
+  if(!tg){if(!want)return;tg={type:10,name:"tag",value:[]};item.push(tg);}
+  let d=ch(tg.value,"display");
+  if(d&&d.type!==10)return;
+  if(!d&&want){d={type:10,name:"display",value:[]};tg.value.push(d);}
+  if(d){
+    d.value=d.value.filter(e=>e.name!=="Name"&&e.name!=="Lore");
+    if(name)d.value.push({type:8,name:"Name",value:name});
+    if(lore.length)d.value.push({type:9,name:"Lore",value:{itemType:8,items:lore}});
+    if(!d.value.length)tg.value.splice(tg.value.indexOf(d),1);
+  }
+  if(!tg.value.length)item.splice(item.indexOf(tg),1);
+}
+/* contenedores: block entities (clave de chunk con tag 49) que tienen una lista Items */
+const CONT_SLOTS={chest:27,trappedchest:27,barrel:27,shulkerbox:27,hopper:5,dispenser:9,dropper:9,furnace:3,blastfurnace:3,smoker:3,brewingstand:5,chiseledbookshelf:6,crafter:9};
+function slotCountFor(id,items){
+  const k=String(id||"").toLowerCase().replace(/[^a-z]/g,"");
+  let mx=-1;for(const it of items){const s=Array.isArray(it)&&ch(it,"Slot");if(s&&Number(s.value)>mx)mx=Number(s.value);}
+  const base=CONT_SLOTS[k]||Math.max(9,Math.ceil((mx+1)/9)*9);
+  return Math.max(base,mx+1);
+}
+function findContainers(db){
+  const out=[];
+  for(const e of db.values()){
+    if(!e.meta||e.meta.kind!=="chunk"||e.meta.tag!==49)continue;
+    const p=ensureParsed(e);if(!p)continue;
+    p.roots.forEach(r=>{
+      const l=ch(r.value,"Items");
+      if(!l||l.type!==9||(l.value.itemType!==10&&l.value.items.length))return;
+      const g=n=>{const x=ch(r.value,n);return x?Number(x.value):0;},idE=ch(r.value,"id");
+      out.push({ent:e,root:r.value,id:idE?String(idE.value):"?",x:g("x"),y:g("y"),z:g("z"),dim:e.meta.dim});
+    });
+  }
+  return out;
+}
+
+const core={TAG,TNAME,nbtRead,nbtWrite,zipRead,zipExtract,zipWrite,zipItem,readWorld,exportWorld,buildDb,verifyDb,readTable,readLog,snappyDecompress,describeKey,readDisplay,setDisplay,findContainers,slotCountFor,ensureParsed,dimName,crc32,crc32cMasked,logRecord,W};
 if(typeof module!=="undefined"&&module.exports)module.exports=core;
 root.MCW=core;
 
@@ -473,6 +531,11 @@ const css=`
 .ench-row select,.ench-row input{font-family:var(--mono);font-size:12.5px;background:var(--panel-2);border:1px solid var(--line);color:var(--ink);border-radius:5px;padding:8px;min-width:0;}
 .ench-row select,.ench-row input[type=text]{flex:1 1 auto;width:auto;color:var(--ink);}
 .ench-row input{width:72px;flex:0 0 auto;color:var(--gold);}
+.sv-field textarea{font-family:var(--mono);font-size:13px;background:transparent;border:none;color:var(--ink);padding:0;resize:vertical;}
+.sv-field textarea:focus{outline:none;}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin:-4px 0 12px;}
+.chip{padding:5px 7px;font-size:11px;font-family:var(--mono);min-width:36px;justify-content:center;border-radius:4px;box-shadow:none;top:0;}
+.chip:active{top:0;box-shadow:none;}
 .ench-hint{font-family:var(--mono);font-size:10.5px;color:var(--ink-faint);margin-top:6px;line-height:1.4;}
 `;
 
@@ -481,8 +544,6 @@ const msgWarn=t=>{document.getElementById("warnBox").innerHTML=t?'<div class="wa
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 
 /* ---- helpers NBT ---- */
-const ch=(arr,name)=>arr.find(e=>e.name===name)||null;
-const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 function setNum(ref,raw){
   switch(ref.type){
     case 1:{const v=parseInt(raw,10);if(!isNaN(v))ref.value=clamp(v,-128,127);break;}
@@ -498,12 +559,6 @@ function defVal(t){
 }
 function listRef(list,i){return{type:list.itemType,get value(){return list.items[i];},set value(v){list.items[i]=v;}};}
 
-function ensureParsed(e){
-  if(e.p!==undefined)return e.p;
-  e.p=null;
-  if(e.meta.nbt){try{e.p={roots:nbtRead(e.value),dirty:false};}catch(_){e.p=null;}}
-  return e.p;
-}
 function markDirty(e){if(e.p)e.p.dirty=true;updateMeta();}
 function dirtyCount(){let n=0;for(const e of S.db.values())if(e.p&&e.p.dirty)n++;return n+(S.deleted||0)+(S.level&&S.level.dirty?1:0);}
 
@@ -517,7 +572,7 @@ function buildPanel(){
   const closeBtn=h("button",{class:"ghost",onclick:closeWorld,text:"Cerrar mundo"});
   const toolbar=h("div",{class:"toolbar"},metaEl,h("span",{class:"pill bedrock",text:"Bedrock · mundo"}),exportBtn,closeBtn);
   const tabbar=h("div",{class:"tabbar"});
-  [["world","🌍 Mundo"],["player","🧍 Jugador"],["inv","🎒 Inventario"],["keys","🗝️ Claves (DB)"],["ltree","🌳 level.dat"]].forEach(([id,t])=>{
+  [["world","🌍 Mundo"],["player","🧍 Jugador"],["inv","🎒 Inventario"],["cont","📦 Contenedores"],["keys","🗝️ Claves (DB)"],["ltree","🌳 level.dat"]].forEach(([id,t])=>{
     const b=h("button",{class:"tab-btn",type:"button",text:t,onclick:()=>{tab=id;renderBody();}});tabBtns[id]=b;tabbar.append(b);
   });
   bodyEl=h("div",{class:"special-view"});
@@ -540,6 +595,7 @@ function renderBody(){
   if(tab==="world")renderWorld();
   else if(tab==="player")renderPlayer();
   else if(tab==="inv")renderInventory();
+  else if(tab==="cont")renderContainers();
   else if(tab==="ltree")renderLevelTree();
   else renderKeys();
 }
@@ -581,10 +637,32 @@ function renderLevelTree(){
 function playerEntries(){
   return [...S.db.values()].filter(e=>e.meta.kind==="text"&&(e.meta.label==="~local_player"||/^player_/.test(e.meta.label)));
 }
+function playerSummary(e){
+  const p=ensureParsed(e);if(!p)return "";
+  const r=p.roots[0].value,lv=ch(r,"PlayerLevel"),pos=ch(r,"Pos"),dm=ch(r,"DimensionId"),parts=[];
+  if(lv)parts.push("Nv "+lv.value);
+  if(dm)parts.push(dimName(Number(dm.value)));
+  if(pos&&pos.type===9&&pos.value.items.length>=3)parts.push("("+pos.value.items.slice(0,3).map(v=>Math.round(v)).join(", ")+")");
+  return parts.join(" · ");
+}
+function playerLabel(e){const l=e.meta.label;return l==="~local_player"?"Jugador local":l.length>30?l.slice(0,22)+"…"+l.slice(-6):l;}
 function playerSelector(ents){
-  const sel=h("select",{class:"bdb-sel",onchange:e=>{curKey=e.target.value;renderBody();}});
-  ents.forEach(e=>sel.append(h("option",{value:e.meta.label,text:e.meta.label==="~local_player"?"Jugador local (~local_player)":e.meta.label,selected:e.meta.label===curKey?"selected":null})));
-  return h("div",{style:"margin-bottom:16px"},sel);
+  const wrap=h("div",{style:"margin-bottom:16px;display:flex;gap:8px;flex-wrap:wrap"});
+  const sel=h("select",{class:"bdb-sel",style:"flex:1 1 220px;min-width:0",onchange:e=>{if(e.target.value){curKey=e.target.value;renderBody();}}});
+  const fill=q=>{
+    sel.replaceChildren();
+    const ql=String(q||"").trim().toLowerCase();
+    const list=ents.filter(e=>!ql||e.meta.label===curKey||(e.meta.label+" "+playerSummary(e)).toLowerCase().includes(ql));
+    list.forEach(e=>{const sm=playerSummary(e);sel.append(h("option",{value:e.meta.label,text:playerLabel(e)+(sm?" — "+sm:""),selected:e.meta.label===curKey?"selected":null}));});
+    if(!list.length)sel.append(h("option",{value:"",text:"(sin resultados)"}));
+  };
+  fill("");
+  if(ents.length>3){
+    const q=h("input",{class:"bdb-sel",placeholder:"buscar entre "+ents.length+" jugadores…",style:"flex:1 1 140px;min-width:0"});
+    q.addEventListener("input",()=>fill(q.value));wrap.append(q);
+  }
+  wrap.append(sel);
+  return wrap;
 }
 function getPlayer(){
   const ents=playerEntries();
@@ -654,32 +732,33 @@ function renderPlayer(){
 }
 
 /* ---- inventario ---- */
-const LISTN={inv:"Inventory",armor:"Armor",off:"Offhand"};
+const LISTN={inv:"Inventory",armor:"Armor",off:"Offhand",cont:"Items"};
 function itemAt(root,kind,idx){
   const l=ch(root,LISTN[kind]);
   if(!l||l.type!==9||l.value.itemType!==10&&l.value.items.length)return null;
-  if(kind==="inv")return l.value.items.find(it=>{const s=Array.isArray(it)&&ch(it,"Slot");return s&&s.value===idx;})||null;
+  if(kind==="inv"||kind==="cont")return l.value.items.find(it=>{const s=Array.isArray(it)&&ch(it,"Slot");return s&&s.value===idx;})||null;
   return l.value.items[idx]||null;
 }
 function emptyItem(kind,slot){
   const it=[{type:1,name:"Count",value:0},{type:2,name:"Damage",value:0},{type:8,name:"Name",value:""},{type:1,name:"WasPickedUp",value:0}];
-  if(kind==="inv")it.push({type:1,name:"Slot",value:slot});
+  if(kind==="inv"||kind==="cont")it.push({type:1,name:"Slot",value:slot});
   return it;
 }
 function setEntry(arr,name,type,val){const e=ch(arr,name);if(e)e.value=val;else arr.push({type,name,value:val});}
+function makeSlot(ent,root,kind,idx,label){
+  const it=itemAt(root,kind,idx),nm=it&&ch(it,"Name"),cn=it&&ch(it,"Count");
+  const filled=!!(it&&nm&&nm.value&&(!cn||cn.value>0));
+  const cell=h("div",{class:"slot"+(filled?" filled":""),onclick:()=>openSlot(ent,root,kind,idx)});
+  if(filled){
+    cell.append(h("div",{class:"slot-id",text:String(nm.value).replace("minecraft:","")}));
+    if(cn)cell.append(h("div",{class:"slot-count",text:"x"+cn.value}));
+  }else cell.append(h("div",{class:"slot-plus",text:"+"}));
+  return h("div",{class:"slot-wrap"},cell,label?h("div",{class:"slot-label",text:label}):null);
+}
 function renderInventory(){
   const pl=getPlayer();if(!pl)return;
   const {ent,root}=pl;
-  const slot=(kind,idx,label)=>{
-    const it=itemAt(root,kind,idx),nm=it&&ch(it,"Name"),cn=it&&ch(it,"Count");
-    const filled=!!(it&&nm&&nm.value&&(!cn||cn.value>0));
-    const cell=h("div",{class:"slot"+(filled?" filled":""),onclick:()=>openSlot(ent,root,kind,idx)});
-    if(filled){
-      cell.append(h("div",{class:"slot-id",text:String(nm.value).replace("minecraft:","")}));
-      if(cn)cell.append(h("div",{class:"slot-count",text:"x"+cn.value}));
-    }else cell.append(h("div",{class:"slot-plus",text:"+"}));
-    return h("div",{class:"slot-wrap"},cell,label?h("div",{class:"slot-label",text:label}):null);
-  };
+  const slot=(kind,idx,label)=>makeSlot(ent,root,kind,idx,label);
   const row=(arr,g9)=>h("div",{class:"inv-row"+(g9?" grid9":"")},arr.map(a=>slot(a[0],a[1],a[2])));
   const blk=(t,r)=>h("div",{class:"inv-block"},h("div",{class:"sv-title",text:t}),r);
   const rng=(n,o)=>Array.from({length:n},(_,i)=>["inv",o+i,""]);
@@ -687,7 +766,44 @@ function renderInventory(){
     blk("Armadura y mano secundaria",row([["armor",0,"Casco"],["armor",1,"Pechera"],["armor",2,"Pantalones"],["armor",3,"Botas"],["off",0,"Mano sec."]],false)),
     blk("Inventario principal",row(rng(27,9),true)),
     blk("Barra rápida (hotbar)",row(rng(9,0),true)),
-    h("div",{class:"sv-note",style:"margin-top:16px",text:"Toca un espacio para añadir, cambiar o quitar un ítem. Los IDs son los de Bedrock (minecraft:diamond). Dentro de cada espacio también puedes añadir o quitar encantamientos. Al cambiar de ítem se descartan sus datos extra de bloque."}));
+    h("div",{class:"sv-note",style:"margin-top:16px",text:"Toca un espacio para añadir, cambiar o quitar un ítem. Dentro de cada espacio también puedes poner nombre, descripción y encantamientos. Los IDs son los de Bedrock (minecraft:diamond). Al cambiar de ítem se descartan sus datos extra de bloque."}));
+}
+
+/* ---- contenedores (cofres, barriles, shulkers…) ---- */
+let contSel=null,contFilter={q:"",limit:80};
+function renderContainers(){
+  if(!S.conts)S.conts=findContainers(S.db);
+  const all=S.conts;all.forEach(c=>{c._s=undefined;});
+  const q=h("input",{placeholder:"buscar: chest, diamond, coordenadas…",value:contFilter.q});
+  const countEl=h("div",{class:"count",style:"margin-top:8px"}),listEl=h("div",{class:"bdb-list"}),detail=h("div");
+  bodyEl.append(h("div",{class:"bdb-filters"},q),countEl,listEl,detail);
+  const filled=c=>ch(c.root,"Items").value.items.filter(it=>{const n=Array.isArray(it)&&ch(it,"Name"),k=Array.isArray(it)&&ch(it,"Count");return n&&n.value&&(!k||k.value>0);});
+  const hay=c=>{
+    if(c._s===undefined)c._s=(c.id+" "+dimName(c.dim)+" "+c.x+" "+c.y+" "+c.z+" "+filled(c).map(it=>String(ch(it,"Name").value)).join(" ")).toLowerCase();
+    return c._s;
+  };
+  q.addEventListener("input",()=>{contFilter.q=q.value;contFilter.limit=80;draw();});
+  function draw(){
+    const ql=contFilter.q.trim().toLowerCase();
+    const list=all.filter(c=>!ql||hay(c).includes(ql));
+    countEl.textContent=list.length+" contenedores"+(list.length>contFilter.limit?" (mostrando "+contFilter.limit+")":"");
+    listEl.replaceChildren();
+    list.slice(0,contFilter.limit).forEach(c=>listEl.append(h("div",{class:"bdb-row"+(contSel===c?" sel":""),onclick:()=>{contSel=c;draw();openCont(c);}},
+      h("span",{class:"lbl",text:c.id+" · "+dimName(c.dim)+" ("+c.x+", "+c.y+", "+c.z+")"}),h("span",{class:"sz",text:filled(c).length+" ítems"}))));
+    if(list.length>contFilter.limit)listEl.append(h("div",{class:"bdb-row",onclick:()=>{contFilter.limit+=200;draw();},text:"mostrar más…"}));
+    if(!list.length)listEl.append(h("div",{class:"empty-hint",text:all.length?"Sin resultados":"No se encontraron contenedores en este mundo."}));
+  }
+  function openCont(c){
+    detail.replaceChildren();
+    const items=ch(c.root,"Items").value.items,n=slotCountFor(c.id,items);
+    const cells=Array.from({length:n},(_,i)=>makeSlot(c.ent,c.root,"cont",i,""));
+    detail.append(h("div",{class:"bdb-detail"},
+      h("div",{class:"sv-title",text:c.id+" · "+dimName(c.dim)+" ("+c.x+", "+c.y+", "+c.z+")"}),
+      h("div",{class:"inv-row"+(n%9===0?" grid9":"")},cells),
+      h("div",{class:"sv-note",style:"margin-top:12px",text:"Toca un espacio para añadir, cambiar o quitar un ítem. Un cofre doble son dos contenedores en la lista (uno por cada mitad)."})));
+  }
+  draw();
+  if(contSel&&all.includes(contSel))openCont(contSel);else contSel=null;
 }
 const COMMON=["minecraft:diamond","minecraft:netherite_ingot","minecraft:emerald","minecraft:iron_ingot","minecraft:gold_ingot","minecraft:golden_apple","minecraft:enchanted_golden_apple","minecraft:diamond_sword","minecraft:diamond_pickaxe","minecraft:netherite_sword","minecraft:elytra","minecraft:totem_of_undying","minecraft:ender_pearl","minecraft:cooked_beef","minecraft:torch","minecraft:oak_log","minecraft:stone","minecraft:tnt","minecraft:firework_rocket","minecraft:bow","minecraft:arrow","minecraft:shield"];
 
@@ -768,32 +884,45 @@ function openSlot(ent,root,kind,idx){
   const dmI=h("input",{type:"number",min:"0",value:dm?dm.value:0});
   const close=()=>ov.remove();
   const ed=enchEditor(has?readEnch(it):[]);
+  const dsp=has?readDisplay(it):{name:"",lore:[]};
+  const nameI=h("input",{type:"text",value:dsp.name,placeholder:"(vacío = nombre normal)",autocomplete:"off"});
+  const loreT=h("textarea",{rows:"3",placeholder:"una línea por renglón"});loreT.value=dsp.lore.join("\n");
+  let lastFocus=nameI;
+  nameI.addEventListener("focus",()=>{lastFocus=nameI;});loreT.addEventListener("focus",()=>{lastFocus=loreT;});
+  const ins=t=>{const el=lastFocus,a=el.selectionStart==null?el.value.length:el.selectionStart,b=el.selectionEnd==null?a:el.selectionEnd;el.value=el.value.slice(0,a)+t+el.value.slice(b);el.focus();try{el.setSelectionRange(a+t.length,a+t.length);}catch(_){}};
+  const CC=[["0","#000000"],["1","#0000aa"],["2","#00aa00"],["3","#00aaaa"],["4","#aa0000"],["5","#aa00aa"],["6","#ffaa00"],["7","#aaaaaa"],["8","#555555"],["9","#5555ff"],["a","#55ff55"],["b","#55ffff"],["c","#ff5555"],["d","#ff55ff"],["e","#ffff55"],["f","#ffffff"],["g","#ddd605"],["l",""],["o",""],["r",""]];
+  const chips=h("div",{class:"chips"},CC.map(([c,col])=>h("button",{type:"button",class:"chip",text:"§"+c,title:c==="l"?"negrita":c==="o"?"cursiva":c==="r"?"restablecer":"color",
+    style:col?"background:"+col+";color:"+("6abcdefg".includes(c)||c==="7"?"#000":"#fff"):null,onclick:()=>ins("§"+c)})));
   const save=h("button",{class:"primary",text:"Guardar",onclick:()=>{
     const name=idI.value.trim(),count=clamp(parseInt(ctI.value,10)||1,1,64),dmg=clamp(parseInt(dmI.value,10)||0,0,32767);
-    apply(name,name?count:0,dmg,name?ed.get():[]);close();renderBody();
+    apply(name,name?count:0,dmg,name?ed.get():[],name?{name:nameI.value,lore:loreT.value.split("\n")}:{name:"",lore:[]});close();renderBody();
   }});
   const acts=h("div",{class:"slot-editor-actions"},save,h("button",{text:"Cancelar",onclick:close}));
-  if(has)acts.append(h("button",{class:"danger",text:"Quitar",onclick:()=>{apply("",0,0,[]);close();renderBody();}}));
+  if(has)acts.append(h("button",{class:"danger",text:"Quitar",onclick:()=>{apply("",0,0,[],{name:"",lore:[]});close();renderBody();}}));
   const ov=h("div",{class:"slot-editor",onclick:e=>{if(e.target===ov)close();}},
-    h("div",{class:"slot-editor-box"},h("h4",{text:kind==="inv"?"Espacio #"+idx:kind==="armor"?"Armadura "+(idx+1):"Mano secundaria"}),dl,
+    h("div",{class:"slot-editor-box"},h("h4",{text:kind==="inv"?"Espacio #"+idx:kind==="cont"?"Contenedor · espacio "+idx:kind==="armor"?"Armadura "+(idx+1):"Mano secundaria"}),dl,
       h("div",{class:"sv-field"},h("label",{text:"ID del ítem"}),idI),
       h("div",{class:"sv-field"},h("label",{text:"Cantidad (1–64)"}),ctI),
-      h("div",{class:"sv-field"},h("label",{text:"Daño / durabilidad usada"}),dmI),ed.el,acts));
+      h("div",{class:"sv-field"},h("label",{text:"Daño / durabilidad usada"}),dmI),
+      h("div",{class:"sv-field"},h("label",{text:"Nombre personalizado (usa § para colores)"}),nameI),chips,
+      h("div",{class:"sv-field"},h("label",{text:"Descripción (lore)"}),loreT),
+      ed.el,acts));
   document.body.append(ov);
-  function apply(name,count,dmg,ens){
+  function apply(name,count,dmg,ens,disp){
     let list=ch(root,LISTN[kind]);
     if(!list){list={type:9,name:LISTN[kind],value:{itemType:10,items:[]}};root.push(list);}
     if(!list.value.items.length)list.value.itemType=10;
     let item=it;
-    if(kind!=="inv"){
+    if(kind!=="inv"&&kind!=="cont"){
       const need=kind==="armor"?4:1;
       while(list.value.items.length<need)list.value.items.push(emptyItem(kind,list.value.items.length));
       item=list.value.items[idx];
-    }else if(!item){item=emptyItem("inv",idx);list.value.items.push(item);}
+    }else if(!item){item=emptyItem(kind,idx);list.value.items.push(item);}
     const old=ch(item,"Name");
     if(old&&old.value!==name){const bi=item.findIndex(e=>e.name==="Block");if(bi>=0)item.splice(bi,1);}
     setEntry(item,"Name",8,name);setEntry(item,"Count",1,count);setEntry(item,"Damage",2,dmg);
     setEnch(item,ens||[]);
+    setDisplay(item,disp||{});
     markDirty(ent);
   }
 }
@@ -883,7 +1012,7 @@ function renderKeys(){
       h("b",{text:e.meta.label,style:"font-family:var(--mono);font-size:13px;word-break:break-all"}),
       h("button",{class:"small danger",style:"margin-left:auto",text:"Eliminar clave",onclick:()=>{
         if(!confirm("¿Eliminar esta clave de la base de datos?"))return;
-        S.db.delete(ks(e.key));S.list=null;S.deleted=(S.deleted||0)+1;selKey=null;detail.replaceChildren();draw();updateMeta();
+        S.db.delete(ks(e.key));S.list=null;S.conts=null;S.deleted=(S.deleted||0)+1;selKey=null;detail.replaceChildren();draw();updateMeta();
       }}));
     const box=h("div",{class:"bdb-detail"},head);
     if(p){
@@ -929,7 +1058,7 @@ async function openWorld(file){
   try{
     const buf=new Uint8Array(await file.arrayBuffer());
     S=await readWorld(buf,file.name,msgWarn);
-    S.deleted=0;S.list=null;selKey=null;curKey="~local_player";tab="world";
+    S.deleted=0;S.list=null;S.conts=null;contSel=null;selKey=null;curKey="~local_player";tab="world";
     msgWarn("");buildPanel();panel.style.display="block";renderBody();
     /* el level.dat del mundo también se abre en el visor principal (árbol NBT, Mundo…), compartiendo los mismos datos */
     let target=panel;
