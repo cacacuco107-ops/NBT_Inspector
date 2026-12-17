@@ -706,10 +706,10 @@ function attrRef(it,name,fallback){
 /* IDs de Bedrock. Se omiten los instantáneos (curación/daño/saturación instantáneos), que no tienen sentido con duración. */
 const EFFECTS=[[1,"Velocidad"],[2,"Lentitud"],[3,"Prisa"],[4,"Fatiga de minería"],[5,"Fuerza"],[8,"Salto mejorado"],[9,"Náusea"],
   [10,"Regeneración"],[11,"Resistencia"],[12,"Resistencia al fuego"],[13,"Respiración acuática"],[14,"Invisibilidad"],[15,"Ceguera"],
-  [16,"Visión nocturna"],[17,"Hambre"],[18,"Debilidad"],[19,"Veneno"],[20,"Wither"],[21,"Salud mejorada"],[22,"Absorción"],
+  [16,"Visión nocturna"],[17,"Hambre"],[18,"Debilidad"],[19,"Veneno"],[20,"Wither"],[21,"Salud mejorada"],[22,"Absorción"],[23,"Saturación"],
   [24,"Levitación"],[25,"Veneno mortal"],[26,"Poder del conducto"],[27,"Caída lenta"],[28,"Mal presagio"],[29,"Héroe de la aldea"],
   [30,"Oscuridad"],[31,"Presagio de prueba"],[32,"Carga de viento"],[33,"Tejido"],[34,"Supurante"],[35,"Infestado"],[36,"Presagio de asedio"]];
-const EFFECT_NAMES=Object.fromEntries(EFFECTS.concat([[6,"Curación instantánea"],[7,"Daño instantáneo"],[23,"Saturación"]]));
+const EFFECT_NAMES=Object.fromEntries(EFFECTS.concat([[6,"Curación instantánea"],[7,"Daño instantáneo"]]));
 const DUR_KEYS=["Duration","DurationEasy","DurationHard","DurationNormal"];
 /* nivel (1–256) <-> byte con signo del NBT (amplificador = nivel-1) */
 const ampToLevel=b=>((b%256)+256)%256+1;
@@ -786,17 +786,18 @@ function renderEffects(ent,root){
   /* añadir */
   const sel=h("select",{class:"bdb-sel",style:"flex:1 1 200px;min-width:0"});
   EFFECTS.forEach(([id,n])=>sel.append(h("option",{value:id,text:n+" ("+id+")"})));
+  const idNew=h("input",{class:"bdb-sel",style:"width:90px",title:"ID personalizado (opcional)",placeholder:"ID otro"});
   const lvNew=h("input",{class:"bdb-sel",style:"width:90px",value:"256",title:"Nivel",placeholder:"nivel"});
   const durNew=h("input",{class:"bdb-sel",style:"width:110px",value:"",title:"Segundos (vacío = infinito)",placeholder:"seg (vacío=∞)"});
   const addBtn=h("button",{class:"small",text:"Añadir efecto",onclick:()=>{
-    const id=parseInt(sel.value,10),lvl=parseInt(lvNew.value,10)||256,sec_=parseFloat(durNew.value);
+    const cid=parseInt(idNew.value,10),id=(!isNaN(cid)&&cid>0&&cid<128)?cid:parseInt(sel.value,10),lvl=parseInt(lvNew.value,10)||256,sec_=parseFloat(durNew.value);
     const ticks=isNaN(sec_)||sec_<=0?-1:Math.round(sec_*20);
     const l=effectList(root,true);
     const ex=l.items.find(e=>{const i=ch(e,"Id");return i&&Number(i.value)===id;});
     if(ex){setEffectField(ex,"Amplifier",1,levelToAmp(lvl));setEffectDuration(ex,ticks);}
     else l.items.push(newEffect(id,lvl,ticks,false));
     redraw();}});
-  sec.append(h("div",{style:"display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px"},sel,lvNew,durNew,addBtn));
+  sec.append(h("div",{style:"display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px"},sel,idNew,lvNew,durNew,addBtn));
   /* atajos */
   const quick=(text,fn)=>h("button",{class:"small",text,onclick:()=>{fn();redraw();}});
   const put=(id,lvl)=>{
@@ -811,8 +812,13 @@ function renderEffects(ent,root){
     quick("💚 Regeneración máx. infinita",()=>put(10,256)),
     quick("🔥 Resistencia al fuego máx. infinita",()=>put(12,256)),
     quick("🫧 Respiración acuática máx. infinita",()=>put(13,256)),
+    quick("🍗 Saturación máx. infinita",()=>put(23,256)),
+    quick("⛏️ Prisa máx. infinita",()=>put(3,256)),
+    quick("💪 Fuerza máx. infinita",()=>put(5,256)),
+    quick("🪶 Caída lenta máx. infinita",()=>put(27,256)),
+    quick("🐚 Poder del conducto máx. infinito",()=>put(26,256)),
     h("button",{class:"small danger",text:"Quitar todos",onclick:()=>{const l=effectList(root,false);if(l)l.items.length=0;redraw();}})));
-  sec.append(h("div",{class:"sv-note",style:"margin-top:10px",text:"Nivel = amplificador + 1; el máximo es 256 (amplificador 255, como «effect … 255»). Resistencia a partir del nivel 5 ya es 100 % de reducción de daño (no protege del vacío ni de /kill). Ojo: en efectos como Velocidad o Salto mejorado el nivel 256 es extremo; bájalo si lo necesitas. Duración vacía o infinita guarda -1, igual que el comando «effect … infinite». Los efectos se aplican al abrir el mundo."}));
+  sec.append(h("div",{class:"sv-note",style:"margin-top:10px",text:"Nivel = amplificador + 1; el máximo es 256 (amplificador 255, como «effect … 255»). Resistencia a partir del nivel 5 ya es 100 % de reducción de daño (no protege del vacío ni de /kill). Para un efecto que no esté en la lista, escribe su ID en «ID otro». Los instantáneos (curación y daño instantáneos) no están porque no tienen sentido con duración. Ojo: en efectos como Velocidad o Salto mejorado el nivel 256 es extremo; bájalo si lo necesitas. Duración vacía o infinita guarda -1, igual que el comando «effect … infinite». Los efectos se aplican al abrir el mundo."}));
   return sec;
 }
 function renderPlayer(){
