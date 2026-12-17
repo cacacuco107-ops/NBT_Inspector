@@ -702,6 +702,119 @@ function attrRef(it,name,fallback){
     get value(){const x=ch(it,name);return x?x.value:b.value;},
     set value(v){const x=ch(it,name);if(x)x.value=v;else it.push({type:5,name,value:v});}};
 }
+/* ---- efectos activos (ActiveEffects) ---- */
+/* IDs de Bedrock. Se omiten los instantáneos (curación/daño/saturación instantáneos), que no tienen sentido con duración. */
+const EFFECTS=[[1,"Velocidad"],[2,"Lentitud"],[3,"Prisa"],[4,"Fatiga de minería"],[5,"Fuerza"],[8,"Salto mejorado"],[9,"Náusea"],
+  [10,"Regeneración"],[11,"Resistencia"],[12,"Resistencia al fuego"],[13,"Respiración acuática"],[14,"Invisibilidad"],[15,"Ceguera"],
+  [16,"Visión nocturna"],[17,"Hambre"],[18,"Debilidad"],[19,"Veneno"],[20,"Wither"],[21,"Salud mejorada"],[22,"Absorción"],
+  [24,"Levitación"],[25,"Veneno mortal"],[26,"Poder del conducto"],[27,"Caída lenta"],[28,"Mal presagio"],[29,"Héroe de la aldea"],
+  [30,"Oscuridad"],[31,"Presagio de prueba"],[32,"Carga de viento"],[33,"Tejido"],[34,"Supurante"],[35,"Infestado"],[36,"Presagio de asedio"]];
+const EFFECT_NAMES=Object.fromEntries(EFFECTS.concat([[6,"Curación instantánea"],[7,"Daño instantáneo"],[23,"Saturación"]]));
+const DUR_KEYS=["Duration","DurationEasy","DurationHard","DurationNormal"];
+/* nivel (1–256) <-> byte con signo del NBT (amplificador = nivel-1) */
+const ampToLevel=b=>((b%256)+256)%256+1;
+const levelToAmp=l=>{const a=clamp(Math.round(l),1,256)-1;return a>127?a-256:a;};
+function newEffect(id,level,ticks,particles){
+  const e=[
+    {type:1,name:"Ambient",value:0},
+    {type:1,name:"Amplifier",value:levelToAmp(level)},
+    {type:1,name:"DisplayOnScreenTextureAnimation",value:0}];
+  DUR_KEYS.forEach(k=>e.push({type:3,name:k,value:ticks}));
+  e.push({type:10,name:"FactorCalculationData",value:[
+    {type:5,name:"factor_current",value:0},{type:5,name:"factor_previous",value:0},
+    {type:5,name:"factor_start",value:0},{type:5,name:"factor_target",value:0},
+    {type:1,name:"had_applied",value:0},{type:1,name:"had_last_tick",value:0},
+    {type:3,name:"padding_duration",value:0},{type:3,name:"ticks_active",value:0}]});
+  e.push({type:1,name:"Id",value:id},{type:1,name:"ShowParticles",value:particles?1:0});
+  return e;
+}
+function setEffectField(e,name,type,v){
+  const f=ch(e,name);if(f)f.value=v;else e.push({type,name,value:v});
+}
+function setEffectDuration(e,ticks){DUR_KEYS.forEach(k=>setEffectField(e,k,3,ticks));}
+/* devuelve la lista de efectos; si create=true la crea cuando no existe */
+function effectList(root,create){
+  let ae=ch(root,"ActiveEffects");
+  if(!ae||ae.type!==9){
+    if(!create)return null;
+    if(ae)root.splice(root.indexOf(ae),1);
+    ae={type:9,name:"ActiveEffects",value:{itemType:10,items:[]}};root.unshift(ae);
+  }
+  if(ae.value.itemType!==10){ae.value.itemType=10;ae.value.items=[];}
+  return ae.value;
+}
+function renderEffects(ent,root){
+  const chg=()=>markDirty(ent);
+  const redraw=()=>{chg();renderBody();};
+  const sec=h("div",{class:"sv-section"},h("div",{class:"sv-title",text:"Efectos activos"}));
+  const lst=effectList(root,false);
+  const items=lst?lst.items.filter(Array.isArray):[];
+  if(!items.length)sec.append(h("div",{class:"sv-note",text:"Sin efectos activos."}));
+  items.forEach(e=>{
+    const id=ch(e,"Id"),amp=ch(e,"Amplifier"),dur=ch(e,"Duration"),pt=ch(e,"ShowParticles");
+    const idv=id?Number(id.value):0;
+    const inf=!dur||dur.value<0;
+    const row=h("div",{style:"border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-bottom:10px"});
+    row.append(h("div",{style:"font-weight:600;margin-bottom:8px",text:(EFFECT_NAMES[idv]||"Efecto #"+idv)+"  (id "+idv+")"}));
+    const g=h("div",{class:"sv-grid"});
+    /* nivel */
+    const lv=h("div",{class:"sv-field"},h("label",{text:"Nivel (1 = I, 5 = V)"}));
+    const lvIn=h("input",{class:"num",value:amp?ampToLevel(amp.value):1});
+    lvIn.addEventListener("input",()=>{const v=parseInt(lvIn.value,10);if(!isNaN(v)){setEffectField(e,"Amplifier",1,levelToAmp(v));chg();}});
+    lv.append(lvIn);
+    /* duración */
+    const dw=h("div",{class:"sv-field"},h("label",{text:"Duración (segundos)"}));
+    const dIn=h("input",{class:"num",value:inf?"":Math.round(dur.value/20)});
+    if(inf){dIn.disabled=true;dIn.placeholder="infinita";}
+    dIn.addEventListener("input",()=>{const v=parseFloat(dIn.value);if(!isNaN(v)&&v>0){setEffectDuration(e,Math.round(v*20));chg();}});
+    dw.append(dIn);
+    /* infinito */
+    const iw=h("div",{class:"sv-field"},h("label",{text:"Infinito"}));
+    const iCk=h("input",{type:"checkbox"});iCk.checked=inf;
+    iCk.addEventListener("change",()=>{setEffectDuration(e,iCk.checked?-1:6000);redraw();});
+    iw.append(iCk);
+    /* partículas */
+    const pw=h("div",{class:"sv-field"},h("label",{text:"Partículas"}));
+    const pCk=h("input",{type:"checkbox"});pCk.checked=!!(pt&&pt.value);
+    pCk.addEventListener("change",()=>{setEffectField(e,"ShowParticles",1,pCk.checked?1:0);chg();});
+    pw.append(pCk);
+    g.append(lv,dw,iw,pw);
+    row.append(g,h("button",{class:"small danger",style:"margin-top:8px",text:"Quitar",onclick:()=>{
+      const l=effectList(root,false);if(l){l.items.splice(l.items.indexOf(e),1);}redraw();}}));
+    sec.append(row);
+  });
+  /* añadir */
+  const sel=h("select",{class:"bdb-sel",style:"flex:1 1 200px;min-width:0"});
+  EFFECTS.forEach(([id,n])=>sel.append(h("option",{value:id,text:n+" ("+id+")"})));
+  const lvNew=h("input",{class:"bdb-sel",style:"width:90px",value:"256",title:"Nivel",placeholder:"nivel"});
+  const durNew=h("input",{class:"bdb-sel",style:"width:110px",value:"",title:"Segundos (vacío = infinito)",placeholder:"seg (vacío=∞)"});
+  const addBtn=h("button",{class:"small",text:"Añadir efecto",onclick:()=>{
+    const id=parseInt(sel.value,10),lvl=parseInt(lvNew.value,10)||256,sec_=parseFloat(durNew.value);
+    const ticks=isNaN(sec_)||sec_<=0?-1:Math.round(sec_*20);
+    const l=effectList(root,true);
+    const ex=l.items.find(e=>{const i=ch(e,"Id");return i&&Number(i.value)===id;});
+    if(ex){setEffectField(ex,"Amplifier",1,levelToAmp(lvl));setEffectDuration(ex,ticks);}
+    else l.items.push(newEffect(id,lvl,ticks,false));
+    redraw();}});
+  sec.append(h("div",{style:"display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px"},sel,lvNew,durNew,addBtn));
+  /* atajos */
+  const quick=(text,fn)=>h("button",{class:"small",text,onclick:()=>{fn();redraw();}});
+  const put=(id,lvl)=>{
+    const l=effectList(root,true);
+    const ex=l.items.find(e=>{const i=ch(e,"Id");return i&&Number(i.value)===id;});
+    if(ex){setEffectField(ex,"Amplifier",1,levelToAmp(lvl));setEffectDuration(ex,-1);setEffectField(ex,"ShowParticles",1,0);}
+    else l.items.push(newEffect(id,lvl,-1,false));
+  };
+  sec.append(h("div",{style:"display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"},
+    quick("🛡️ Invulnerable (Resistencia máx. infinita)",()=>put(11,256)),
+    quick("🌙 Visión nocturna máx. infinita",()=>put(16,256)),
+    quick("💚 Regeneración máx. infinita",()=>put(10,256)),
+    quick("🔥 Resistencia al fuego máx. infinita",()=>put(12,256)),
+    quick("🫧 Respiración acuática máx. infinita",()=>put(13,256)),
+    h("button",{class:"small danger",text:"Quitar todos",onclick:()=>{const l=effectList(root,false);if(l)l.items.length=0;redraw();}})));
+  sec.append(h("div",{class:"sv-note",style:"margin-top:10px",text:"Nivel = amplificador + 1; el máximo es 256 (amplificador 255, como «effect … 255»). Resistencia a partir del nivel 5 ya es 100 % de reducción de daño (no protege del vacío ni de /kill). Ojo: en efectos como Velocidad o Salto mejorado el nivel 256 es extremo; bájalo si lo necesitas. Duración vacía o infinita guarda -1, igual que el comando «effect … infinite». Los efectos se aplican al abrir el mundo."}));
+  return sec;
+}
 function renderPlayer(){
   const pl=getPlayer();if(!pl)return;
   const {ent,root}=pl,chg=()=>markDirty(ent);
@@ -728,7 +841,7 @@ function renderPlayer(){
   g3.append(lf("X",pos,0),lf("Y",pos,1),lf("Z",pos,2),lf("Rotación (yaw)",rot,0),lf("Inclinación (pitch)",rot,1));
   g3.append(field("Dimensión",ch(root,"DimensionId"),chg,{select:[[0,"Overworld"],[1,"Nether"],[2,"End"]]}));
   s3.append(g3);
-  bodyEl.append(s1,s2,s3,h("div",{class:"sv-note",text:"Los encantamientos se editan en Inventario (toca un ítem). Efectos y demás datos anidados, en la pestaña Claves (DB) → ~local_player."}));
+  bodyEl.append(s1,s2,s3,renderEffects(ent,root),h("div",{class:"sv-note",text:"Los encantamientos se editan en Inventario (toca un ítem). Demás datos anidados, en la pestaña Claves (DB) → ~local_player."}));
 }
 
 /* ---- inventario ---- */
